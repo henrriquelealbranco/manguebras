@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Search, X } from "lucide-react";
 import { trackCatalogSearch } from "@/lib/tracking";
+import { catalogSearchUrl } from "@/lib/catalog";
 
 interface CatalogSearchBarProps {
   initialQuery?: string;
@@ -17,16 +18,11 @@ export function CatalogSearchBar({ initialQuery = "" }: CatalogSearchBarProps) {
   const handleSearch = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const trimmed = query.trim();
-    const params = new URLSearchParams(window.location.search);
     if (trimmed) {
-      params.set("q", trimmed);
       trackCatalogSearch(trimmed);
-    } else {
-      params.delete("q");
     }
-    const qs = params.toString();
     startTransition(() => {
-      router.push(`/produtos${qs ? `?${qs}` : ""}`, { scroll: false });
+      router.push(catalogSearchUrl(window.location.search, trimmed), { scroll: false });
     });
   };
 
@@ -49,6 +45,7 @@ export function CatalogSearchBar({ initialQuery = "" }: CatalogSearchBarProps) {
         <Search className="h-5 w-5" />
       </div>
       <input
+        aria-label="Buscar código, nome ou referência da peça"
         type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}

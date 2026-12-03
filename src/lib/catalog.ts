@@ -43,6 +43,36 @@ export function montadoraSlug(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+// Nomes presentes na importação. Limites de palavra evitam associar modelos
+// ou trechos de outras palavras a uma marca. Aplicações compartilhadas são mantidas.
+const BRAND_ALIASES: Record<string, string[]> = {
+  "mercedes-benz": ["mercedes benz", "mercedez benz"],
+  "volkswagen": ["volkswagen", "vw"],
+  "citroen-peugeot": ["citroen", "peugeot"],
+  "dodge-ram": ["dodge", "ram"],
+  "sinotruk": ["sinotruk", "sinotruck"],
+  "kia": ["kia"],
+};
+const brandMatchers = MONTADORAS.map((m) => ({
+  slug: m.slug,
+  patterns: (BRAND_ALIASES[m.slug] ?? [normalize(m.name).replace(/[^a-z0-9]+/g, " ")])
+    .map((alias) => new RegExp(`(?:^| )${alias}(?: |$)`)),
+}));
+
+/** Marca de aplicação, não o tipo da peça importado no campo principal. */
+export function productMontadoras(product: Pick<Product, "montadora" | "ficha">): string[] {
+  const identify = (value: string) => {
+    const text = normalize(value).replace(/[^a-z0-9]+/g, " ").trim();
+    return brandMatchers.filter((m) => m.patterns.some((p) => p.test(text))).map((m) => m.slug);
+  };
+  const technical = identify(product.ficha.montadora);
+  if (technical.length) return technical;
+  const group = identify(product.ficha.grupo ?? "");
+  return group.length ? group : identify(product.montadora);
+}
+
+const productBrands = new Map(PRODUCTS.map((p) => [p.code, productMontadoras(p)]));
+
 export interface MontadoraEntry {
   slug: string;
   name: string;
@@ -57,8 +87,9 @@ export interface MontadoraEntry {
 export function listMontadoras(): MontadoraEntry[] {
   const counts = new Map<string, number>();
   for (const p of PRODUCTS) {
-    const slug = montadoraSlug(p.montadora);
-    counts.set(slug, (counts.get(slug) ?? 0) + 1);
+    for (const slug of productBrands.get(p.code) ?? []) {
+      counts.set(slug, (counts.get(slug) ?? 0) + 1);
+    }
   }
   return MONTADORAS.map((m) => ({ ...m, count: counts.get(m.slug) ?? 0 }));
 }
@@ -93,6 +124,7 @@ export function parseCatalogParams(params: RawParams): CatalogQuery {
   const ordenar =
     ordenarRaw && VALID_SORTS.includes(ordenarRaw) ? ordenarRaw : "relevancia";
 
+  if (q && exactSkuProducts(q).length) return { q, ordenar };
   return { q, categoria, montadora, linha, ordenar };
 }
 
@@ -102,6 +134,24 @@ function numericSku(value: string): string | undefined {
   return /^\d+$/.test(trimmed)
     ? trimmed.replace(/^0+(?=\d)/, "")
     : undefined;
+}
+
+function exactSkuProducts(q: string): Product[] {
+  const sku = numericSku(q);
+  return sku === undefined ? [] : PRODUCTS.filter((p) => numericSku(p.code) === sku);
+}
+
+/** O formulário e o servidor compartilham a regra de busca global por SKU. */
+export function catalogSearchUrl(search: string, q: string): string {
+  const params = new URLSearchParams(search);
+  const trimmed = q.trim();
+  if (trimmed) params.set("q", trimmed);
+  else params.delete("q");
+  if (trimmed && exactSkuProducts(trimmed).length) {
+    for (const key of ["montadora", "categoria", "linha"]) params.delete(key);
+  }
+  const qs = params.toString();
+  return `/produtos${qs ? `?${qs}` : ""}`;
 }
 
 function matchesQuery(product: Product, q: string): boolean {
@@ -145,22 +195,17 @@ export function queryProducts(query: CatalogQuery): Product[] {
 
   const q = query.q?.trim();
   if (q) {
-    const sku = numericSku(q);
-    const exact = sku === undefined
-      ? []
-      : PRODUCTS.filter((p) => numericSku(p.code) === sku);
-    // Resolver no catálogo completo: filtros não devem reativar o fallback.
-    // OEM/texto usa a consulta original, sem retirar seus zeros ou pontuação.
-    result = exact.length > 0
-      ? exact
-      : PRODUCTS.filter((p) => matchesQuery(p, q));
+    const exact = exactSkuProducts(q);
+    // Um código interno existente é uma identificação global, não busca parcial.
+    if (exact.length) return sortProducts(exact, query.ordenar);
+    result = PRODUCTS.filter((p) => matchesQuery(p, q));
   }
 
   if (query.categoria) {
     result = result.filter((p) => p.category === query.categoria);
   }
   if (query.montadora) {
-    result = result.filter((p) => montadoraSlug(p.montadora) === query.montadora);
+    result = result.filter((p) => productBrands.get(p.code)?.includes(query.montadora!));
   }
   if (query.linha) {
     result = result.filter((p) => p.lines.includes(query.linha!));
